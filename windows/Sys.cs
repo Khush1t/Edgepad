@@ -15,64 +15,73 @@ namespace Edgepad;
 
 public static class Sys
 {
-    // Volume and mute (Core Audio, default output/input device)
+    // Volume and mute (Core Audio). The endpoint is kept open; it's reopened if the default device changes.
+    static readonly IAudioEndpointVolume?[] endpoints = new IAudioEndpointVolume?[2];
     static IAudioEndpointVolume? Endpoint(bool input)
     {
+        if (endpoints[input ? 1 : 0] is { } cached) return cached;
         try
         {
             var e = (IMMDeviceEnumerator)new MMDeviceEnumerator();
             if (e.GetDefaultAudioEndpoint(input ? 1 : 0, 1, out var dev) != 0) return null;
             var iid = typeof(IAudioEndpointVolume).GUID;
-            return dev.Activate(ref iid, 1, IntPtr.Zero, out var o) == 0 ? (IAudioEndpointVolume)o : null;
+            return endpoints[input ? 1 : 0] = dev.Activate(ref iid, 1, IntPtr.Zero, out var o) == 0 ? (IAudioEndpointVolume)o : null;
         }
         catch { return null; }
     }
-    public static double? Volume => Endpoint(false) is { } v && v.GetMasterVolumeLevelScalar(out var l) == 0 ? l : null;
+    /// Runs `call` on the endpoint; on failure (e.g. headphones unplugged) reopens it once and retries.
+    static bool Audio(bool input, Func<IAudioEndpointVolume, int> call)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            if (Endpoint(input) is { } e && call(e) == 0) return true;
+            endpoints[input ? 1 : 0] = null;
+        }
+        return false;
+    }
+    public static double? Volume { get { float l = 0; return Audio(false, e => e.GetMasterVolumeLevelScalar(out l)) ? l : null; } }
     public static void SetVolume(double v)
     {
-        if (Endpoint(false) is not { } e) return;
         var ctx = Guid.Empty;
-        e.SetMasterVolumeLevelScalar((float)v, ref ctx);
-        if (v > 0) e.SetMute(false, ref ctx);
+        Audio(false, e => e.SetMasterVolumeLevelScalar((float)v, ref ctx) | (v > 0 ? e.SetMute(false, ref ctx) : 0));
     }
     public static bool ToggleMute(bool input = false)
     {
-        if (Endpoint(input) is not { } e) return false;
+        bool muted = false;
         var ctx = Guid.Empty;
-        e.GetMute(out var m);
-        e.SetMute(!m, ref ctx);
-        return !m;
+        Audio(input, e => e.GetMute(out muted) | e.SetMute(!muted, ref ctx));
+        return !muted;
     }
 
-    // Brightness of the built-in screen (WMI). Writes are slow, so they're coalesced on a worker.
-    public static double? Brightness
+    // Brightness of the built-in screen (WMI). WMI is slow, so reads and writes happen off the UI thread
+    // and gestures start from the last known value.
+    public static double? Brightness { get; private set; }
+    public static void RefreshBrightness() => Task.Run(() =>
     {
-        get
+        try
         {
-            try
-            {
-                using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
-                foreach (var o in s.Get()) return (byte)o["CurrentBrightness"] / 100.0;
-            }
-            catch { }
-            return null;
+            using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+            foreach (var o in s.Get()) { Brightness = (byte)o["CurrentBrightness"] / 100.0; return; }
         }
-    }
+        catch { }
+    });
+    static ManagementObject? brightnessMethods;
     static int pendingBrightness = -1;
     static Task brightnessWriter = Task.CompletedTask;
     public static void SetBrightness(double v)
     {
+        Brightness = v;
         if (System.Threading.Interlocked.Exchange(ref pendingBrightness, (int)Math.Round(v * 100)) != -1 || !brightnessWriter.IsCompleted) return;
-        brightnessWriter = Task.Run(() =>
+        brightnessWriter = Task.Run(() => // writes only the latest value, however fast the finger moves
         {
             int b;
             while ((b = System.Threading.Interlocked.Exchange(ref pendingBrightness, -1)) != -1)
                 try
                 {
-                    using var c = new ManagementClass(@"root\WMI", "WmiMonitorBrightnessMethods", null);
-                    foreach (ManagementObject o in c.GetInstances()) o.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)b });
+                    brightnessMethods ??= new ManagementClass(@"root\WMI", "WmiMonitorBrightnessMethods", null).GetInstances().Cast<ManagementObject>().FirstOrDefault();
+                    brightnessMethods?.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)b });
                 }
-                catch { }
+                catch { brightnessMethods = null; }
         });
     }
 

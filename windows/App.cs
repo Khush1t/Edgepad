@@ -78,6 +78,7 @@ public sealed class Core
             if (e.Mode != PowerModes.StatusChange) { asleep = e.Mode == PowerModes.Suspend; Refresh(); }
         };
         Refresh();
+        Sys.RefreshBrightness();
         tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!), Text = "Edgepad", Visible = true };
         tray.MouseUp += (_, e) => { if (e.Button == Forms.MouseButtons.Left) flyout.Toggle(); };
         tray.ContextMenuStrip = new Forms.ContextMenuStrip();
@@ -108,7 +109,7 @@ public sealed class Core
     {
         switch (e.Kind, e.Zone)
         {
-            case (Kind.SlideBegan, Zone.Left): level = Sys.Brightness ?? 0; break;
+            case (Kind.SlideBegan, Zone.Left): level = Sys.Brightness ?? 0.5; break;
             case (Kind.SlideBegan, Zone.Right): level = Sys.Volume ?? 0; break;
             case (Kind.SlideBegan, Zone.Bottom) when S.MediaEdge:
                 (seekBase, seekOffset, seekDone) = (null, 0, false);
@@ -200,10 +201,18 @@ public static class Theme
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 }
 
-/// Windows 11–style level pop-up above the taskbar.
+/// Windows 11–style level pop-up above the taskbar. Built once; each update only changes values.
 sealed class Hud : Window
 {
     readonly DispatcherTimerLite hide;
+    readonly TextBlock glyph = new() { FontFamily = Theme.Icons, FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+    readonly TextBlock number = new() { FontSize = 14, Width = 30, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock text = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+    readonly Border track = new() { Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center };
+    readonly ScaleTransform fillScale = new();
+    readonly Border fill = new() { Height = 4, CornerRadius = new CornerRadius(2), RenderTransformOrigin = new Point(0, 0.5) };
+    readonly Grid bar = new() { VerticalAlignment = VerticalAlignment.Center };
+
     public Hud()
     {
         Theme.Borderless(this);
@@ -213,6 +222,13 @@ sealed class Hud : Window
             var h = new WindowInteropHelper(this).Handle; // click-through, never focused, not in Alt+Tab
             SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x08000000 | 0x20 | 0x80);
         };
+        fill.RenderTransform = fillScale;
+        bar.Children.Add(track);
+        bar.Children.Add(fill);
+        var row = new DockPanel { Width = 220, Height = 52, Margin = new Thickness(18, 0, 18, 0) };
+        DockPanel.SetDock(glyph, Dock.Left); DockPanel.SetDock(number, Dock.Right);
+        row.Children.Add(glyph); row.Children.Add(number); row.Children.Add(text); row.Children.Add(bar);
+        Content = row;
         hide = new DispatcherTimerLite(1.2, () =>
         {
             if (!Theme.Animate) { Hide(); return; }
@@ -224,41 +240,30 @@ sealed class Hud : Window
 
     public void Show(Activity a)
     {
-        Color ink = Theme.Ink;
-        var row = new DockPanel { Width = 220, Height = 52, Margin = new Thickness(18, 0, 18, 0) };
-        row.Children.Add(Docked(new TextBlock { Text = a.Glyph, FontFamily = Theme.Icons, FontSize = 18, Foreground = Theme.Brush(ink), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) }, Dock.Left));
-        if (a.Value is double v)
+        glyph.Text = a.Glyph;
+        bool level = a.Value is double;
+        bar.Visibility = number.Visibility = level ? Visibility.Visible : Visibility.Collapsed;
+        text.Visibility = level ? Visibility.Collapsed : Visibility.Visible;
+        if (a.Value is double v) { fillScale.ScaleX = v; number.Text = $"{Math.Round(v * 100)}"; }
+        else text.Text = a.Text;
+        if (!IsVisible)
         {
-            row.Children.Add(Docked(new TextBlock { Text = $"{Math.Round(v * 100)}", FontSize = 14, Width = 30, TextAlignment = TextAlignment.Right, Foreground = Theme.Brush(ink), VerticalAlignment = VerticalAlignment.Center }, Dock.Right));
-            row.Children.Add(new Bar(v, Theme.Brush(Theme.Accent), Theme.Brush(ink, 0.25)) { Height = 4, VerticalAlignment = VerticalAlignment.Center });
+            var ink = Theme.Brush(Theme.Ink);
+            glyph.Foreground = number.Foreground = text.Foreground = ink;
+            track.Background = Theme.Brush(Theme.Ink, 0.25);
+            fill.Background = Theme.Brush(Theme.Accent);
+            base.Show();
+            Theme.Glass(this);
+            var area = SystemParameters.WorkArea;
+            (Left, Top) = (area.Left + (area.Width - ActualWidth) / 2, area.Bottom - ActualHeight - 24);
         }
-        else row.Children.Add(new TextBlock { Text = a.Text, FontSize = 14, Foreground = Theme.Brush(ink), VerticalAlignment = VerticalAlignment.Center });
-        Content = row;
-        if (!IsVisible) { base.Show(); Theme.Glass(this); }
-        var area = SystemParameters.WorkArea;
-        UpdateLayout();
-        (Left, Top) = (area.Left + (area.Width - ActualWidth) / 2, area.Bottom - ActualHeight - 24);
         BeginAnimation(OpacityProperty, null);
         Opacity = 1;
         hide.Restart();
     }
 
-    static UIElement Docked(UIElement e, Dock d) { DockPanel.SetDock(e, d); return e; }
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
-}
-
-/// Thin rounded progress bar.
-sealed class Bar : Grid
-{
-    public Bar(double value, Brush fill, Brush track)
-    {
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(value, 0.0001), GridUnitType.Star) });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(1 - value, 0.0001), GridUnitType.Star) });
-        var t = new Border { Background = track, CornerRadius = new CornerRadius(2) }; SetColumnSpan(t, 2);
-        Children.Add(t);
-        Children.Add(new Border { Background = fill, CornerRadius = new CornerRadius(2) });
-    }
 }
 
 /// One-shot restartable timer on the UI thread.
@@ -290,13 +295,21 @@ sealed class Flyout : Window
     public void Toggle()
     {
         if (IsVisible || (DateTime.Now - hiddenAt).TotalMilliseconds < 300) return; // the tray click that just closed it
-        Content = new PanelView(core, this).Root;
+        Sys.RefreshBrightness();
+        var root = new PanelView(core, this).Root;
+        Content = root;
         Show();
         Theme.Glass(this);
         UpdateLayout();
         var area = SystemParameters.WorkArea;
         (Left, Top) = (area.Right - ActualWidth - 12, area.Bottom - ActualHeight - 12);
         Activate();
+        if (!Theme.Animate) return;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var slide = new TranslateTransform(0, 14);
+        root.RenderTransform = slide;
+        slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+        root.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
     }
 
     public string? ChooseApp()
@@ -314,7 +327,9 @@ sealed class Flyout : Window
     }
 }
 
-/// The flyout's content: header, live trackpad, toggles, sliders.
+/// The flyout's content, laid out like the macOS panel: header, a live glass touchpad
+/// (level rails on the edges, double-tap badges, your fingers), round toggles, a slider card, footer.
+/// Everything is built once per opening; touch frames only move existing elements.
 sealed class PanelView
 {
     public readonly FrameworkElement Root;
@@ -322,119 +337,130 @@ sealed class PanelView
     readonly Flyout window;
     readonly Settings S;
     readonly Color ink = Theme.Ink, accent = Theme.Accent;
-    const double W = 272, H = 170;
-    readonly Canvas pad = new() { Width = W, Height = H, ClipToBounds = true };
-    readonly Dictionary<Zone, (Border Track, Border Fill, double Length)> rails = new();
+    readonly bool dark = Theme.Dark;
+    const double W = 264, H = 165, RailLength = H - 88;
+    readonly Canvas pad = new() { Width = W, Height = H };
+    readonly Dictionary<Zone, (Border Track, Border Fill)> rails = new();
     readonly Dictionary<Zone, Border> badges = new();
-    readonly StackPanel readout = new() { VerticalAlignment = VerticalAlignment.Center };
-    readonly Canvas dots = new() { IsHitTestVisible = false };
     readonly Path zones = new() { Visibility = Visibility.Collapsed, IsHitTestVisible = false };
-    readonly DispatcherTimerLite clearReadout;
+    readonly Ellipse[] fingers = new Ellipse[5];
+    readonly StackPanel readout = new() { Width = W, IsHitTestVisible = false, Opacity = 0 };
+    readonly TextBlock readGlyph, readValue, readLabel;
+    readonly StackPanel hint;
+    readonly DispatcherTimerLite settle;
+    Zone active;
 
     public PanelView(Core core, Flyout window)
     {
         (this.core, this.window, S) = (core, window, core.S);
-        clearReadout = new DispatcherTimerLite(1.4, Idle);
-        var root = new StackPanel { Width = 300, Margin = new Thickness(14) };
+        readGlyph = Icon("", 15, 1);
+        readValue = new TextBlock { FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"), FontSize = 32, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink), HorizontalAlignment = HorizontalAlignment.Center };
+        readLabel = new TextBlock { FontSize = 11, Foreground = Theme.Brush(ink, 0.55), HorizontalAlignment = HorizontalAlignment.Center };
+        hint = new StackPanel { Width = W, IsHitTestVisible = false, Children = { new TextBlock { Text = "Touch your touchpad", FontSize = 11.5, Foreground = Theme.Brush(ink, 0.35), HorizontalAlignment = HorizontalAlignment.Center } } };
+        settle = new DispatcherTimerLite(1.4, () => SetActive(Zone.None));
+
+        var root = new StackPanel { Width = 290, Margin = new Thickness(13) };
         root.Children.Add(Header());
-        root.Children.Add(Trackpad());
-        root.Children.Add(Toggles());
-        root.Children.Add(Sliders());
-        var quit = Clickable(new TextBlock { Text = "Quit", Foreground = Theme.Brush(ink, 0.7), Margin = new Thickness(10, 5, 10, 5) }, core.Quit);
-        quit.HorizontalAlignment = HorizontalAlignment.Right;
-        root.Children.Add(quit);
+        root.Children.Add(Spaced(Glass(Touchpad(), 22)));
+        root.Children.Add(Spaced(Toggles()));
+        root.Children.Add(Spaced(Glass(Sliders(), 18)));
+        root.Children.Add(Footer());
         Root = root;
+
         core.Touches += ShowTouches;
         core.Activity += ShowActivity;
         window.IsVisibleChanged += (_, _) => { if (!window.IsVisible) { core.Touches -= ShowTouches; core.Activity -= ShowActivity; } };
-        SetRail(Zone.Left, Sys.Brightness ?? 0);
+        SetRail(Zone.Left, Sys.Brightness ?? 0.5);
         SetRail(Zone.Right, Sys.Volume ?? 0);
-        Idle();
     }
+
+    static FrameworkElement Spaced(FrameworkElement e) { e.Margin = new Thickness(0, 0, 0, 11); return e; }
+
+    /// Frosted card: a light sheen over the window's acrylic, with a brighter top rim — like the Mac's glass.
+    Border Glass(UIElement child, double radius) => new()
+    {
+        Child = child, CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1),
+        Background = new LinearGradientBrush(Color.FromArgb((byte)(dark ? 30 : 150), 255, 255, 255), Color.FromArgb((byte)(dark ? 12 : 90), 255, 255, 255), 90),
+        BorderBrush = new LinearGradientBrush(Color.FromArgb((byte)(dark ? 70 : 230), 255, 255, 255), Color.FromArgb((byte)(dark ? 14 : 70), 255, 255, 255), 90),
+    };
 
     FrameworkElement Header()
     {
-        var status = new TextBlock { FontSize = 11, Foreground = Theme.Brush(ink, 0.6) };
+        var status = new TextBlock { FontSize = 10.5, Foreground = Theme.Brush(ink, 0.55) };
         void Update() => status.Text = !S.Enabled ? "Paused" : !core.Listening ? "Couldn't read the touchpad" : core.TouchpadFound ? "Listening to your touchpad" : "Touch your touchpad to connect";
         Update();
-        var row = new DockPanel { Margin = new Thickness(2, 0, 2, 12) };
-        var sw = Switch(S.Enabled, on => { S.Enabled = on; S.Save(); core.Refresh(); Update(); });
+        var row = new DockPanel { Margin = new Thickness(2, 0, 2, 11) };
+        var sw = Switch(S.Enabled, "Gestures", on => { S.Enabled = on; S.Save(); core.Refresh(); Update(); });
         DockPanel.SetDock(sw, Dock.Right);
         row.Children.Add(sw);
-        var logo = Logo(24); logo.Margin = new Thickness(0, 0, 10, 0);
+        var logo = Logo(24); logo.Margin = new Thickness(0, 0, 9, 0);
         row.Children.Add(logo);
-        row.Children.Add(new StackPanel { Children = { new TextBlock { Text = "Edgepad", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink) }, status } });
+        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = "Edgepad", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink) }, status } });
         return row;
     }
 
-    // The live trackpad: rails on the left/right edges, double-tap badges, media buttons, your fingers.
-    FrameworkElement Trackpad()
+    FrameworkElement Touchpad()
     {
         zones.Fill = Theme.Brush(accent, 0.2);
         pad.Children.Add(zones);
-        Place(readout, 0, 0); readout.Width = W; readout.Height = H;
-        pad.Children.Add(readout);
+        Place(hint, 0, H / 2 - 9); pad.Children.Add(hint);
+        readout.Children.Add(readGlyph); readout.Children.Add(readValue); readout.Children.Add(readLabel);
+        Place(readout, 0, H / 2 - 34); pad.Children.Add(readout);
         Rail(Zone.Left, 12); Rail(Zone.Right, W - 12);
-        var media = new StackPanel { Orientation = Orientation.Horizontal };
+        var media = new StackPanel { Orientation = Orientation.Horizontal, Opacity = S.MediaEdge ? 1 : 0.3 };
         foreach (var a in new[] { SlotAction.PreviousTrack, SlotAction.PlayPause, SlotAction.NextTrack })
-            media.Children.Add(Clickable(Icon(a.Glyph(), 12, 0.6), () => a.Run(null), 30, 22));
-        media.Opacity = S.MediaEdge ? 1 : 0.3;
-        Place(media, W / 2 - 45, H - 26);
-        pad.Children.Add(media);
+            media.Children.Add(Clickable(Icon(a.Glyph(), 11, 0.55), () => a.Run(null), 34, 22, a.Title()));
+        Place(media, W / 2 - 51, H - 26); pad.Children.Add(media);
         foreach (var z in Zones.Slots) Badge(z);
-        pad.Children.Add(dots);
-        return new Border
+        for (int i = 0; i < fingers.Length; i++) // pooled finger dots with a soft glow (a gradient, not a blur effect, so moving them is cheap)
         {
-            Child = pad, CornerRadius = new CornerRadius(12), Background = Theme.Brush(ink, 0.05), BorderBrush = Theme.Brush(ink, 0.08),
-            BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 12),
-        };
+            var glow = new RadialGradientBrush { GradientStops = { new(ink, 0), new(ink, 0.32), new(Color.FromArgb(90, ink.R, ink.G, ink.B), 0.5), new(Color.FromArgb(0, ink.R, ink.G, ink.B), 1) } };
+            glow.Freeze();
+            fingers[i] = new Ellipse { Width = 34, Height = 34, Fill = glow, Visibility = Visibility.Hidden, IsHitTestVisible = false };
+            pad.Children.Add(fingers[i]);
+        }
+        return new Border { Child = pad, ClipToBounds = true, CornerRadius = new CornerRadius(22) };
     }
 
     void Rail(Zone z, double x)
     {
-        double length = H - 90;
         var fill = new Border { Background = Theme.Brush(ink, 0.9), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Bottom };
-        var track = new Border { Width = 6, Height = length, CornerRadius = new CornerRadius(3), Background = Theme.Brush(ink, 0.12), Child = fill };
-        var hit = new Border { Width = 30, Height = length + 20, Background = Brushes.Transparent, Cursor = Cursors.SizeNS, Child = track };
-        void Drag(MouseEventArgs e) => core.SetLevel(z, Math.Clamp(1 - (e.GetPosition(track).Y / length), 0, 1));
+        var track = new Border { Width = 6, Height = RailLength, CornerRadius = new CornerRadius(3), Background = Theme.Brush(ink, 0.12), Child = fill };
+        var hit = new Border { Width = 30, Height = RailLength + 20, Background = Brushes.Transparent, Cursor = Cursors.SizeNS, Child = track };
+        void Drag(MouseEventArgs e) => core.SetLevel(z, Math.Clamp(1 - e.GetPosition(track).Y / RailLength, 0, 1));
         hit.MouseLeftButtonDown += (_, e) => { hit.CaptureMouse(); Drag(e); };
         hit.MouseMove += (_, e) => { if (hit.IsMouseCaptured) Drag(e); };
         hit.MouseLeftButtonUp += (_, _) => hit.ReleaseMouseCapture();
-        AutomationProperties(hit, z == Zone.Left ? "Brightness" : "Volume");
-        Place(hit, x - 15, (H - length - 20) / 2);
+        Name(hit, z == Zone.Left ? "Brightness" : "Volume");
+        Place(hit, x - 15, (H - RailLength - 20) / 2);
         pad.Children.Add(hit);
-        rails[z] = (track, fill, length);
+        rails[z] = (track, fill);
     }
 
-    void SetRail(Zone z, double v)
-    {
-        if (!rails.TryGetValue(z, out var r)) return;
-        r.Fill.Height = Math.Max(6, r.Length * v);
-    }
+    void SetRail(Zone z, double v) { if (rails.TryGetValue(z, out var r)) r.Fill.Height = Math.Max(r.Track.Width, RailLength * v); }
 
     void Badge(Zone z)
     {
         var a = S.Action(z);
         bool corner = !z.IsEdge(), empty = a == SlotAction.None;
-        double size = corner ? 28 : empty ? 20 : 24;
+        double size = corner ? 28 : empty ? 20 : 23;
         UIElement content = a == SlotAction.OpenApp && S.Apps.TryGetValue(z, out var app) && AppIcon(app) is { } img
-            ? new Image { Source = img, Width = size - 8, Height = size - 8 }
-            : Icon(a.Glyph(), corner ? 11 : 9, empty ? 0.45 : 0.9);
-        var b = new Border
-        {
-            Width = size, Height = size, CornerRadius = new CornerRadius(size / 2), Background = Theme.Brush(ink, empty ? 0.04 : 0.1),
-            BorderBrush = Theme.Brush(ink, 0.1), BorderThickness = new Thickness(1), Child = content, Cursor = Cursors.Hand,
-            ToolTip = $"Double-tap {Name(z)}: {S.Title(z)}", RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(),
-        };
+            ? new Image { Source = img, Width = size - 9, Height = size - 9 }
+            : Icon(a.Glyph(), corner ? 11 : 9, empty ? 0.5 : 0.9);
+        var b = Glass(content, size / 2);
+        (b.Width, b.Height, b.Opacity, b.Cursor) = (size, size, empty ? 0.55 : 1, Cursors.Hand);
+        b.ToolTip = $"Double-tap {Spoken(z)}: {S.Title(z)}";
+        b.RenderTransformOrigin = new Point(0.5, 0.5);
+        b.RenderTransform = new ScaleTransform();
         b.MouseLeftButtonUp += (_, _) => { var m = Menu(z); m.PlacementTarget = b; m.Placement = PlacementMode.Bottom; m.IsOpen = true; };
-        AutomationProperties(b, $"Double-tap {Name(z)}: {S.Title(z)}");
+        Name(b, $"Double-tap {Spoken(z)}: {S.Title(z)}");
         var (x, y) = z switch
         {
-            Zone.TopLeft => (22.0, 22.0), Zone.TopRight => (W - 22, 22), Zone.BottomLeft => (22, H - 22), Zone.BottomRight => (W - 22, H - 22),
-            Zone.Left => (42, H / 2), Zone.Right => (W - 42, H / 2), _ => (W / 2, 22),
+            Zone.TopLeft => (23.0, 23.0), Zone.TopRight => (W - 23, 23), Zone.BottomLeft => (23, H - 23), Zone.BottomRight => (W - 23, H - 23),
+            Zone.Left => (40, H / 2), Zone.Right => (W - 40, H / 2), _ => (W / 2, 23),
         };
         Place(b, x - size / 2, y - size / 2);
-        pad.Children.Add(b);
+        pad.Children.Insert(pad.Children.IndexOf(fingers[0]) is >= 0 and var i ? i : pad.Children.Count, b); // under the finger dots
         badges[z] = b;
     }
 
@@ -444,7 +470,7 @@ sealed class PanelView
         void Add(string title, string? glyph, bool check, Action pick)
         {
             var item = new MenuItem { Header = title, IsChecked = check, Icon = glyph == null ? null : Icon(glyph, 14, 1) };
-            item.Click += (_, _) => { pick(); S.Save(); Refresh(z); };
+            item.Click += (_, _) => { pick(); S.Save(); pad.Children.Remove(badges[z]); Badge(z); };
             m.Items.Add(item);
         }
         foreach (var group in Actions.Groups)
@@ -461,52 +487,95 @@ sealed class PanelView
         return m;
     }
 
-    void Refresh(Zone z) { pad.Children.Remove(badges[z]); pad.Children.Remove(dots); Badge(z); pad.Children.Add(dots); }
-
     FrameworkElement Toggles()
     {
-        var row = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
+        var row = new UniformGrid { Columns = 2, HorizontalAlignment = HorizontalAlignment.Center, Width = 180 };
         row.Children.Add(Round("\uE768", "Media", S.MediaEdge, on => S.MediaEdge = on));
         row.Children.Add(Round("\uE765", "Typing guard", S.TypingGuard, on => S.TypingGuard = on));
-        row.Children.Add(Round("\uE7E8", "Start with Windows", Sys.StartsWithWindows, on => Sys.StartsWithWindows = on));
         return row;
     }
 
     FrameworkElement Round(string glyph, string label, bool on, Action<bool> set)
     {
-        var icon = new TextBlock { Text = glyph, FontFamily = Theme.Icons, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var circle = new Border { Width = 42, Height = 42, CornerRadius = new CornerRadius(21), Child = icon, Cursor = Cursors.Hand };
-        void Paint() { circle.Background = on ? Theme.Brush(accent) : Theme.Brush(ink, 0.08); icon.Foreground = on ? Brushes.White : Theme.Brush(ink, 0.8); }
+        var icon = Icon(glyph, 14, 1);
+        var circle = Glass(icon, 19);
+        (circle.Width, circle.Height, circle.Cursor) = (38, 38, Cursors.Hand);
+        void Paint()
+        {
+            if (on) { circle.Background = Theme.Brush(accent); circle.BorderBrush = Theme.Brush(Colors.White, 0.25); }
+            else { var g = Glass(new Grid(), 19); circle.Background = g.Background; circle.BorderBrush = g.BorderBrush; }
+            icon.Foreground = on ? Brushes.White : Theme.Brush(ink, 0.6);
+        }
         Paint();
         circle.MouseLeftButtonUp += (_, _) => { on = !on; set(on); S.Save(); Paint(); };
-        AutomationProperties(circle, label);
+        Name(circle, $"{label}, {(on ? "on" : "off")}");
         return new StackPanel
         {
-            Children = { circle, new TextBlock { Text = label, FontSize = 10.5, Foreground = Theme.Brush(ink, 0.6), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) } },
+            Children = { circle, new TextBlock { Text = label, FontSize = 10, Foreground = Theme.Brush(ink, 0.55), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) } },
         };
     }
 
     FrameworkElement Sliders()
     {
-        var box = new StackPanel { Margin = new Thickness(12) };
-        box.Children.Add(Setting("Sensitivity", 0.5, 4, S.Sensitivity, v => $"{v:0.#}×", v => S.Sensitivity = v, 0.5));
-        box.Children.Add(Setting("Edge size", 0.06, 0.2, S.EdgeWidth, v => $"{Math.Round(v * 100)}%", v => { S.EdgeWidth = v; ShowZones(true); }));
-        return new Border { Child = box, CornerRadius = new CornerRadius(12), Background = Theme.Brush(ink, 0.05), BorderBrush = Theme.Brush(ink, 0.08), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 8) };
+        var box = new StackPanel { Margin = new Thickness(12, 10, 12, 12) };
+        box.Children.Add(Setting("Sensitivity", 0.5, 4, 0.5, S.Sensitivity, v => $"{v:0.#}×", v => S.Sensitivity = v));
+        box.Children.Add(Setting("Edge size", 0.06, 0.2, 0.01, S.EdgeWidth, v => $"{Math.Round(v * 100)}%", v => S.EdgeWidth = v, showZones: true));
+        return box;
     }
 
-    FrameworkElement Setting(string title, double min, double max, double value, Func<double, string> label, Action<double> apply, double tick = 0)
+    /// Mac-style slider: thin accent track, white knob. Arrow keys step it too.
+    FrameworkElement Setting(string title, double min, double max, double step, double value, Func<double, string> label, Action<double> apply, bool showZones = false)
     {
-        var text = new TextBlock { Text = label(value), Foreground = Theme.Brush(ink, 0.6) };
-        var slider = new Slider { Minimum = min, Maximum = max, Value = value, TickFrequency = tick, IsSnapToTickEnabled = tick > 0 };
-        slider.ValueChanged += (_, e) => { apply(e.NewValue); text.Text = label(e.NewValue); };
-        slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => { S.Save(); ShowZones(false); }));
-        slider.LostMouseCapture += (_, _) => { S.Save(); ShowZones(false); };
-        AutomationProperties(slider, title);
-        var head = new DockPanel();
+        const double width = 240;
+        var text = new TextBlock { Text = label(value), FontSize = 11.5, Foreground = Theme.Brush(ink, 0.55) };
+        var fill = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Theme.Brush(accent), HorizontalAlignment = HorizontalAlignment.Left };
+        var knob = new Ellipse { Width = 18, Height = 18, Fill = Brushes.White, Stroke = Theme.Brush(Colors.Black, 0.12), HorizontalAlignment = HorizontalAlignment.Left };
+        var track = new Grid { Height = 22, Background = Brushes.Transparent, Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = null };
+        track.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Theme.Brush(ink, 0.15) });
+        track.Children.Add(fill);
+        track.Children.Add(knob);
+        void Set(double v)
+        {
+            value = Math.Clamp(Math.Round((v - min) / step) * step + min, min, max);
+            double x = (value - min) / (max - min) * (width - 18);
+            fill.Width = x + 9;
+            knob.Margin = new Thickness(x, 0, 0, 0);
+            text.Text = label(value);
+            apply(value);
+            if (showZones) ShowZones(true);
+        }
+        Set(value);
+        ShowZones(false);
+        void Drag(MouseEventArgs e) => Set(min + Math.Clamp((e.GetPosition(track).X - 9) / (width - 18), 0, 1) * (max - min));
+        void Done() { S.Save(); ShowZones(false); }
+        track.MouseLeftButtonDown += (_, e) => { track.CaptureMouse(); track.Focus(); Drag(e); };
+        track.MouseMove += (_, e) => { if (track.IsMouseCaptured) Drag(e); };
+        track.MouseLeftButtonUp += (_, _) => { track.ReleaseMouseCapture(); Done(); };
+        track.KeyDown += (_, e) =>
+        {
+            if (e.Key is Key.Left or Key.Down) Set(value - step); else if (e.Key is Key.Right or Key.Up) Set(value + step); else return;
+            Done(); e.Handled = true;
+        };
+        Name(track, title);
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
         DockPanel.SetDock(text, Dock.Right);
         head.Children.Add(text);
-        head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink) });
-        return new StackPanel { Margin = new Thickness(0, 2, 0, 4), Children = { head, slider } };
+        head.Children.Add(new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink) });
+        return new StackPanel { Width = width, Margin = new Thickness(0, 2, 0, 2), Children = { head, track } };
+    }
+
+    FrameworkElement Footer()
+    {
+        var row = new DockPanel { Margin = new Thickness(2, 0, 2, 0) };
+        var quit = Glass(new TextBlock { Text = "Quit", FontSize = 12, Foreground = Theme.Brush(ink), Margin = new Thickness(14, 5, 14, 6) }, 14);
+        quit.Cursor = Cursors.Hand;
+        quit.MouseLeftButtonUp += (_, _) => core.Quit();
+        Name(quit, "Quit Edgepad");
+        DockPanel.SetDock(quit, Dock.Right);
+        row.Children.Add(quit);
+        var label = new TextBlock { Text = "Start with Windows", FontSize = 12, Foreground = Theme.Brush(ink, 0.55), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        row.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { label, Switch(Sys.StartsWithWindows, "Start with Windows", on => Sys.StartsWithWindows = on, small: true) } });
+        return row;
     }
 
     void ShowZones(bool show)
@@ -517,50 +586,59 @@ sealed class PanelView
         zones.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    void ShowTouches(List<(double X, double Y)> fingers)
+    void ShowTouches(List<(double X, double Y)> touching)
     {
-        dots.Children.Clear();
-        foreach (var (x, y) in fingers)
+        for (int i = 0; i < fingers.Length; i++)
         {
-            var dot = new Ellipse { Width = 16, Height = 16, Fill = Theme.Brush(ink), Effect = new DropShadowEffect { Color = ink, BlurRadius = 16, ShadowDepth = 0, Opacity = 0.8 } };
-            Place(dot, x * W - 8, (1 - y) * H - 8);
-            dots.Children.Add(dot);
+            if (i < touching.Count) { Place(fingers[i], touching[i].X * W - 17, (1 - touching[i].Y) * H - 17); fingers[i].Visibility = Visibility.Visible; }
+            else fingers[i].Visibility = Visibility.Hidden;
         }
-        if (readout.Tag == null) Idle(); // hide the hint while touching
+        hint.Visibility = touching.Count == 0 && active == Zone.None ? Visibility.Visible : Visibility.Hidden;
     }
 
     void ShowActivity(Activity a)
     {
-        if (a.Value is double v) SetRail(a.Zone, v);
-        readout.Tag = a;
-        readout.Children.Clear();
-        readout.Children.Add(Icon(a.Glyph, 16, 1));
-        if (a.Value is double value)
-        {
-            readout.Children.Add(Center(new TextBlock { Text = $"{Math.Round(value * 100)}%", FontSize = 30, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink) }));
-            readout.Children.Add(Center(new TextBlock { Text = a.Zone == Zone.Left ? "Brightness" : "Volume", FontSize = 11, Foreground = Theme.Brush(ink, 0.6) }));
-        }
-        else readout.Children.Add(Center(new TextBlock { Text = a.Text, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(ink), Margin = new Thickness(0, 4, 0, 0) }));
-        if (badges.TryGetValue(a.Zone, out var b) && Theme.Animate && a.Value == null) Bounce(b);
-        clearReadout.Restart();
+        if (a.Value is double v) { SetRail(a.Zone, v); readValue.Text = $"{Math.Round(v * 100)}%"; readLabel.Text = a.Zone == Zone.Left ? "Brightness" : "Volume"; }
+        else { readValue.Text = a.Text; readLabel.Text = ""; }
+        readValue.FontSize = a.Value == null ? 15 : 32;
+        readGlyph.Text = a.Glyph;
+        if (a.Value == null && badges.TryGetValue(a.Zone, out var b) && Theme.Animate) Bounce(b);
+        SetActive(a.Zone);
+        settle.Restart();
     }
 
-    void Idle()
+    /// The zone that just changed glows (its rail thickens) and its readout shows; Zone.None fades back to idle.
+    void SetActive(Zone z)
     {
-        readout.Tag = null;
-        readout.Children.Clear();
-        if (dots.Children.Count == 0)
-            readout.Children.Add(Center(new TextBlock { Text = "Touch your touchpad", FontSize = 11, Foreground = Theme.Brush(ink, 0.4) }));
+        if (z == active) return;
+        if (rails.TryGetValue(active, out var old)) Glow(old.Track, false);
+        if (rails.TryGetValue(z, out var now)) Glow(now.Track, true);
+        bool showing = z != Zone.None;
+        Fade(readout, showing ? 1 : 0);
+        hint.Visibility = showing ? Visibility.Hidden : Visibility.Visible;
+        active = z;
+    }
+
+    void Glow(Border track, bool on)
+    {
+        track.Width = on ? 9 : 6;
+        track.Effect = on ? new DropShadowEffect { Color = ink, BlurRadius = 14, ShadowDepth = 0, Opacity = 0.7 } : null;
+    }
+
+    static void Fade(UIElement e, double to)
+    {
+        if (Theme.Animate) e.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(to > 0 ? 150 : 350)));
+        else { e.BeginAnimation(UIElement.OpacityProperty, null); e.Opacity = to; }
     }
 
     static void Bounce(Border b)
     {
-        var grow = new DoubleAnimation(1.25, TimeSpan.FromMilliseconds(120)) { AutoReverse = true };
+        var grow = new DoubleAnimation(1.25, TimeSpan.FromMilliseconds(120)) { AutoReverse = true, EasingFunction = new QuadraticEase() };
         ((ScaleTransform)b.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, grow);
         ((ScaleTransform)b.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, grow);
     }
 
-    FrameworkElement Logo(double s) // the "E" made of a touchpad's edges, with a fingertip in the accent colour
+    FrameworkElement Logo(double s) // the "E" made of a touchpad's edges, with a glowing fingertip in the accent colour
     {
         string P(double x, double y) => string.Format(CultureInfo.InvariantCulture, "{0},{1}", x * s, y * s);
         string r = (0.16 * s).ToString(CultureInfo.InvariantCulture);
@@ -569,44 +647,50 @@ sealed class PanelView
             Data = Geometry.Parse($"M {P(.78, .2)} L {P(.36, .2)} A {r},{r} 0 0 0 {P(.2, .36)} L {P(.2, .64)} A {r},{r} 0 0 0 {P(.36, .8)} L {P(.78, .8)} M {P(.2, .5)} L {P(.52, .5)}"),
             Stroke = Theme.Brush(ink), StrokeThickness = s * 0.1, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
         };
-        var dot = new Ellipse { Width = s * 0.15, Height = s * 0.15, Fill = Theme.Brush(accent), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(s * 0.665, s * 0.425, 0, 0) };
+        var dot = new Ellipse
+        {
+            Width = s * 0.15, Height = s * 0.15, Fill = Theme.Brush(accent), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(s * 0.665, s * 0.425, 0, 0), Effect = new DropShadowEffect { Color = accent, BlurRadius = 6, ShadowDepth = 0, Opacity = 0.9 },
+        };
         return new Grid { Width = s, Height = s, Children = { path, dot } };
     }
 
-    FrameworkElement Switch(bool on, Action<bool> set)
+    /// Mac-style switch: accent pill with a white knob that slides.
+    FrameworkElement Switch(bool on, string label, Action<bool> set, bool small = false)
     {
-        var knob = new Ellipse { Width = 12, Height = 12 };
-        var pill = new Border { Width = 40, Height = 20, CornerRadius = new CornerRadius(10), Child = knob, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, BorderThickness = new Thickness(1) };
-        void Paint()
+        double w = small ? 32 : 40, h = small ? 18 : 22;
+        var shift = new TranslateTransform();
+        var knob = new Ellipse { Width = h - 4, Height = h - 4, Fill = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 0, 0, 0), RenderTransform = shift, Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 1, Opacity = 0.25 } };
+        var pill = new Border { Width = w, Height = h, CornerRadius = new CornerRadius(h / 2), Child = knob, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+        void Paint(bool animate)
         {
-            pill.Background = on ? Theme.Brush(accent) : Brushes.Transparent;
-            pill.BorderBrush = on ? Theme.Brush(accent) : Theme.Brush(ink, 0.6);
-            knob.Fill = on ? Brushes.White : Theme.Brush(ink, 0.7);
-            knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-            knob.Margin = new Thickness(4, 0, 4, 0);
+            pill.Background = on ? Theme.Brush(accent) : Theme.Brush(ink, 0.18);
+            double x = on ? w - h : 0;
+            if (animate && Theme.Animate) shift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, TimeSpan.FromMilliseconds(150)) { EasingFunction = new CubicEase() });
+            else { shift.BeginAnimation(TranslateTransform.XProperty, null); shift.X = x; }
+            Name(pill, $"{label}, {(on ? "on" : "off")}");
         }
-        Paint();
-        pill.MouseLeftButtonUp += (_, _) => { on = !on; set(on); Paint(); };
-        AutomationProperties(pill, "Gestures");
+        Paint(false);
+        pill.MouseLeftButtonUp += (_, _) => { on = !on; set(on); Paint(true); };
         return pill;
     }
 
     TextBlock Icon(string glyph, double size, double alpha) => new()
     { Text = glyph, FontFamily = Theme.Icons, FontSize = size, Foreground = Theme.Brush(ink, alpha), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 
-    Border Clickable(UIElement content, Action click, double w = double.NaN, double h = double.NaN)
+    Border Clickable(UIElement content, Action click, double w, double h, string name)
     {
         var b = new Border { Child = content, Width = w, Height = h, CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Cursor = Cursors.Hand };
         b.MouseEnter += (_, _) => b.Background = Theme.Brush(ink, 0.08);
         b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
         b.MouseLeftButtonUp += (_, _) => click();
+        Name(b, name);
         return b;
     }
 
-    static T Center<T>(T e) where T : FrameworkElement { e.HorizontalAlignment = HorizontalAlignment.Center; return e; }
     static void Place(UIElement e, double x, double y) { Canvas.SetLeft(e, x); Canvas.SetTop(e, y); }
-    static void AutomationProperties(UIElement e, string name) => System.Windows.Automation.AutomationProperties.SetName(e, name);
-    static string Name(Zone z) => z switch
+    static void Name(UIElement e, string name) => System.Windows.Automation.AutomationProperties.SetName(e, name);
+    static string Spoken(Zone z) => z switch
     {
         Zone.TopLeft => "top left", Zone.TopRight => "top right", Zone.BottomLeft => "bottom left", Zone.BottomRight => "bottom right",
         Zone.Left => "left edge", Zone.Right => "right edge", _ => "top edge",
