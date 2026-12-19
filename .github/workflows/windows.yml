@@ -24,7 +24,7 @@ jobs:
       - name: Gesture tests
         run: dotnet run --project windows/tests
       - name: Build single-file app
-        run: dotnet publish windows/Edgepad.Windows.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+        run: dotnet publish windows/Edgepad.Windows.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:IncludeAllContentForSelfExtract=true -o out
       - run: Compress-Archive -Path out/Edgepad.exe -DestinationPath Edgepad-Windows.zip
       - uses: actions/upload-artifact@v4
         with:

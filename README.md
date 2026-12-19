@@ -62,7 +62,7 @@ Run the self-tests with `build/Edgepad.app/Contents/MacOS/Edgepad --check`.
 **Windows** — needs the [.NET SDK](https://dotnet.microsoft.com/download). The `.exe` is also built automatically by GitHub Actions on every push.
 
 ```bash
-dotnet publish windows/Edgepad.Windows.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out
+dotnet publish windows/Edgepad.Windows.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeAllContentForSelfExtract=true -o out
 ```
 
 Run the gesture tests with `dotnet run --project windows/tests`.
