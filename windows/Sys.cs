@@ -116,7 +116,7 @@ public static class Sys
         set
         {
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (value) k.SetValue("Edgepad", $"\"{Environment.ProcessPath}\""); else k.DeleteValue("Edgepad", false);
+            if (value) k.SetValue("Edgepad", $"\"{Environment.ProcessPath}\" --startup"); else k.DeleteValue("Edgepad", false);
         }
     }
 

@@ -27,12 +27,21 @@ public static class Program
     static void Main()
     {
         using var single = new Mutex(true, "Edgepad.SingleInstance", out bool first);
-        if (!first) return;
+        if (!first)
+        {
+            MessageBox.Show("Edgepad is already running.\n\nClick its icon in the system tray (the ^ next to the clock).", "Edgepad");
+            return;
+        }
+        Log.Start();
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error(e.ExceptionObject);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.DispatcherUnhandledException += (_, e) => { Log.Error(e.Exception); e.Handled = true; };
 #pragma warning disable WPF0001 // Fluent theme following Windows light/dark
         app.ThemeMode = ThemeMode.System;
 #pragma warning restore WPF0001
-        _ = new Core();
+        var core = new Core();
+        if (!Environment.GetCommandLineArgs().Contains("--startup")) // opened by hand: show the panel; at sign-in: stay in the tray
+            app.Dispatcher.BeginInvoke(core.OpenPanel, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         app.Run();
     }
 }
@@ -76,6 +85,8 @@ public sealed class Core
     }
 
     public bool Listening => pad.Listening;
+    public bool TouchpadFound => pad.Found;
+    public void OpenPanel() => flyout.Toggle();
     /// Listen only while enabled, unlocked and awake; stopped input costs no battery.
     public void Refresh() => pad.Listen(S.Enabled && !locked && !asleep);
     public void Quit() { tray.Visible = false; pad.Listen(false); Application.Current.Shutdown(); }
@@ -344,7 +355,7 @@ sealed class PanelView
     FrameworkElement Header()
     {
         var status = new TextBlock { FontSize = 11, Foreground = Theme.Brush(ink, 0.6) };
-        void Update() => status.Text = !S.Enabled ? "Paused" : core.Listening ? "Listening to your touchpad" : "No touchpad found";
+        void Update() => status.Text = !S.Enabled ? "Paused" : !core.Listening ? "Couldn't read the touchpad" : core.TouchpadFound ? "Listening to your touchpad" : "Touch your touchpad to connect";
         Update();
         var row = new DockPanel { Margin = new Thickness(2, 0, 2, 12) };
         var sw = Switch(S.Enabled, on => { S.Enabled = on; S.Save(); core.Refresh(); Update(); });
@@ -609,5 +620,30 @@ sealed class PanelView
             return icon == null ? null : Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
         }
         catch { return null; }
+    }
+}
+
+/// Diagnostics in %LocalAppData%\Edgepad\edgepad.log (rewritten each launch); errors also show a dialog once.
+public static class Log
+{
+    public static readonly string File = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Edgepad", "edgepad.log");
+    static bool shown;
+    public static void Start()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(File)!);
+            var admin = new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            System.IO.File.WriteAllText(File, $"Edgepad {typeof(Log).Assembly.GetName().Version} on {Environment.OSVersion} {RuntimeInformation.OSArchitecture}, admin: {admin}\n");
+        }
+        catch { }
+    }
+    public static void Write(string line) { try { System.IO.File.AppendAllText(File, $"{DateTime.Now:HH:mm:ss.fff} {line}\n"); } catch { } }
+    public static void Error(object e)
+    {
+        Write("ERROR " + e);
+        if (shown) return;
+        shown = true;
+        MessageBox.Show($"Edgepad hit an error:\n\n{(e as Exception)?.Message ?? e}\n\nDetails are saved in:\n{File}", "Edgepad", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 }

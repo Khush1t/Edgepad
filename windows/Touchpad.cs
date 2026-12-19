@@ -14,6 +14,8 @@ public sealed class Touchpad
     public event Action<List<(double X, double Y)>, double>? Frame;
     public double LastKeyDown { get; private set; } = double.NegativeInfinity; // seconds, same clock as frames
     public bool Listening { get; private set; }
+    public bool Found { get; private set; } // a readable touchpad has sent input
+    int framesLogged;
     public static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     readonly HwndSource window = new(new HwndSourceParameters("EdgepadInput") { Width = 0, Height = 0, WindowStyle = 0 });
@@ -28,7 +30,9 @@ public sealed class Touchpad
         var target = on ? window.Handle : IntPtr.Zero;
         uint flags = on ? RIDEV_INPUTSINK : RIDEV_REMOVE;
         var devs = new[] { new RAWINPUTDEVICE(0x0D, 0x05, flags, target), new RAWINPUTDEVICE(0x01, 0x06, flags, target) }; // touchpad, keyboard
-        Listening = RegisterRawInputDevices(devs, (uint)devs.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>()) && on;
+        bool ok = RegisterRawInputDevices(devs, (uint)devs.Length, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
+        Log.Write($"Raw input {(on ? "start" : "stop")}: {(ok ? "ok" : $"failed, Win32 error {Marshal.GetLastWin32Error()}")}");
+        Listening = ok && on;
     }
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -50,7 +54,9 @@ public sealed class Touchpad
             for (int i = 0; i < count; i++)
             {
                 Marshal.Copy(buf + (int)headerSize + 8 + i * sizeHid, report, 0, sizeHid);
-                if (dev.Parse(report) is { } fingers) Frame?.Invoke(fingers, Now);
+                if (dev.Parse(report) is not { } fingers) continue;
+                if (framesLogged++ < 5) Log.Write($"Frame: {fingers.Count} finger(s) {string.Join(" ", fingers.ConvertAll(f => $"({f.X:0.00},{f.Y:0.00})"))}");
+                Frame?.Invoke(fingers, Now);
             }
         }
         finally { Marshal.FreeHGlobal(buf); }
@@ -59,12 +65,15 @@ public sealed class Touchpad
 
     Device? DeviceFor(IntPtr handle)
     {
-        if (devices.TryGetValue(handle, out var d)) return d;
+        if (devices.TryGetValue(handle, out var known)) return known;
         uint size = 0;
         GetRawInputDeviceInfo(handle, RIDI_PREPARSEDDATA, IntPtr.Zero, ref size);
         var pp = Marshal.AllocHGlobal((int)size); // kept for the device's lifetime
         if (GetRawInputDeviceInfo(handle, RIDI_PREPARSEDDATA, pp, ref size) == unchecked((uint)-1)) { Marshal.FreeHGlobal(pp); return devices[handle] = null; }
-        return devices[handle] = Device.From(pp);
+        var d = Device.From(pp, out var info);
+        Log.Write($"HID device {handle}: {info}");
+        Found |= d != null;
+        return devices[handle] = d;
     }
 
     /// One touchpad's report layout: which link collections hold fingers, and their coordinate ranges.
@@ -76,9 +85,11 @@ public sealed class Touchpad
         readonly List<(double X, double Y)> frame = new();
         int expected, seen;
 
-        public static Device? From(IntPtr pp)
+        public static Device? From(IntPtr pp, out string info)
         {
+            info = "no HID capabilities";
             if (HidP_GetCaps(pp, out var caps) != HIDP_STATUS_SUCCESS) return null;
+            info = $"usage {caps.UsagePage:X}/{caps.Usage:X}, {caps.NumberInputValueCaps} value caps";
             var vcs = new HIDP_VALUE_CAPS[caps.NumberInputValueCaps];
             ushort n = (ushort)vcs.Length;
             if (n == 0 || HidP_GetValueCaps(0, vcs, ref n, pp) != HIDP_STATUS_SUCCESS) return null;
@@ -92,6 +103,9 @@ public sealed class Touchpad
             foreach (var vc in vcs)
                 if (vc.UsagePage == 0x01 && vc.UsageMin == 0x30 && maxY.TryGetValue(vc.LinkCollection, out var my))
                     d.fingers.Add((vc.LinkCollection, vc.LogicalMax, my));
+            info += d.fingers.Count > 0
+                ? $" → touchpad, {d.fingers.Count} finger slots, range {d.fingers[0].MaxX}×{d.fingers[0].MaxY}, contact count in collection {d.countLink}"
+                : " → no finger X/Y found, ignored";
             return d.fingers.Count > 0 ? d : null;
         }
 
@@ -150,7 +164,7 @@ public sealed class Touchpad
         public ushort UsageMin, UsageMax, S0, S1, D0, D1, I0, I1;
     }
 
-    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
     [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr input, uint command, IntPtr data, ref uint size, uint headerSize);
     [DllImport("user32.dll")] static extern uint GetRawInputDeviceInfo(IntPtr device, uint command, IntPtr data, ref uint size);
     [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr pp, out HIDP_CAPS caps);
