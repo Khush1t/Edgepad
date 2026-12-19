@@ -19,7 +19,7 @@ Requires macOS 26 or later and a Force Touch trackpad.
 
 ## Install
 
-Download `Edgepad.zip` from [Releases](../../releases), unzip, and move **Edgepad.app** to Applications.
+Download `Edgepad.dmg` from [Releases](../../releases), open it, and drag **Edgepad** onto the **Applications** folder.
 The app isn't notarized by Apple, so the first time, open it with **right-click → Open**, or allow it under **System Settings → Privacy & Security → Open Anyway**.
 
 Then allow it under **System Settings → Privacy & Security → Accessibility** (needed for media keys and Spotlight).
