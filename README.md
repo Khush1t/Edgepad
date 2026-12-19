@@ -2,6 +2,14 @@
 
 Trackpad edge and corner gestures for your MacBook, in a Liquid Glass menu-bar app.
 
+<p align="center">
+  <img src="docs/panel-dark.png" width="340" alt="Edgepad panel in dark mode, showing a live trackpad with volume at 62%">
+  <img src="docs/panel-light.png" width="340" alt="Edgepad panel in light mode">
+</p>
+<p align="center">
+  <img src="docs/hud.png" width="420" alt="Volume pop-up shown while sliding the right edge">
+</p>
+
 - **Slide the left edge** for brightness, **right edge** for volume, **top edge** for keyboard light.
 - **Drag along the bottom edge** to skip through what's playing; double-tap its left, middle or right for previous, play/pause, next.
 - **Double-tap a corner** (or the left, top or right edge) to take a screenshot, mute, lock, sleep the display, open Mission Control, Spotlight, any app, and more.
