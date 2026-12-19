@@ -1,0 +1,37 @@
+# Builds Edgepad for Windows on GitHub's Windows machines.
+# Every push that touches windows/ produces a downloadable "Edgepad-Windows" artifact (Actions tab);
+# publishing a release also attaches Edgepad-Windows.zip to it.
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Gesture tests
+        run: dotnet run --project windows/tests
+      - name: Build single-file app
+        run: dotnet publish windows/Edgepad.Windows.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+      - run: Compress-Archive -Path out/Edgepad.exe -DestinationPath Edgepad-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Edgepad-Windows
+          path: Edgepad-Windows.zip
+      - name: Attach to release
+        if: github.event_name == 'release'
+        run: gh release upload ${{ github.event.release.tag_name }} Edgepad-Windows.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
